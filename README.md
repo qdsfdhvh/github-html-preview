@@ -4,6 +4,10 @@ GitHub 原生只会给 SVG / 图片这类文件显示 **Preview** 标签。这�
 
 **私有仓库也能用** —— 走你自己已登录的 GitHub 会话拿文件内容，不用 Pages，不用公开仓库。
 
+![screenshot](docs/screenshot.png)
+
+> 上图就是本仓库的 [demo/index.html](https://github.com/qdsfdhvh/github-html-preview/blob/main/demo/index.html) 在 Preview 标签下的样子。
+
 ## 安装
 
 1. 先在浏览器里装好 [Tampermonkey](https://www.tampermonkey.net/)。
