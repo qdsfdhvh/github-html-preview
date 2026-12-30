@@ -1,8 +1,8 @@
 // ==UserScript==
-// @name         GitHub HTML 原地渲染（支持私有仓库）
-// @namespace    alma.local
-// @version      4.0.0
-// @description  把 GitHub 原生给 SVG 的 Preview 扩展到 .html 文件：Preview | Code | Blame（默认 Code）。私有仓库可用。
+// @name         GitHub HTML Preview
+// @namespace    https://github.com/qdsfdhvh/github-html-preview
+// @version      4.1.0
+// @description  Adds a Preview tab to .html files on GitHub — the same preview GitHub gives SVG files. Works on private repos.
 // @author       qdsfdhvh
 // @license      MIT
 // @homepageURL  https://github.com/qdsfdhvh/github-html-preview
@@ -26,8 +26,8 @@
   const rawCache = new Map();   // url -> Promise<{text, finalUrl}>
   let state = 'native';         // 'native' | 'preview'
   let lastPath = '';
-  let tabEl = null;             // 我们插入的 <li>，复用同一个节点
-  let panelEl = null;           // 预览面板，复用同一个节点
+  let tabEl = null;             // the <li> we insert, reused across re-renders
+  let panelEl = null;           // the preview panel, reused across re-renders
   let booted = false;
 
   boot();
@@ -44,9 +44,10 @@
   function start() {
     if (booted) return;
     booted = true;
-    // 同步响应 DOM 变化：React 重渲染把 tab/panel 删掉后，在同一个微任务里补回，中间不会有一帧空白。
+    // React re-renders can drop the tab/panel; the observer puts them back in the same
+    // microtask so there is never a frame without them.
     new MutationObserver(refresh).observe(document.documentElement, { childList: true, subtree: true });
-    // 只管路径变化（pushState 不产生 mutation）
+    // Path changes don't always produce mutations (pushState), so poll for those.
     setInterval(refresh, 400);
     refresh();
   }
@@ -59,7 +60,7 @@
     return location.origin + location.pathname.replace(/\/(blob|blame)\//, '/raw/');
   }
 
-  // 控制「隐藏代码区、显示预览」的开关。挂在 <html> 上，React 不碰这个元素。
+  // Toggles "hide the code view, show the preview". Lives on <html>, which React never touches.
   function setOn(on) {
     const root = document.documentElement;
     if (root) root.classList.toggle(CSS_ON, !!on);
@@ -88,9 +89,9 @@
     const ctl = findControl();
     if (!ctl) return;
 
-    // 关键：必须等 React 完成 hydration 再插 tab。
-    // 在 SSR 出来的 DOM 上抢先插一个 <li>，React 会判定 hydration mismatch，把整个 header 丢掉重画
-    // （就是用户看到的那一下闪）。hydration 过的节点上有 __reactFiber$ 属性，以此为准。
+    // Wait for React hydration before touching the tab bar.
+    // Inserting an <li> into server-rendered DOM causes a hydration mismatch and React
+    // throws the whole header away (the flicker users saw). Hydrated nodes carry __reactFiber$.
     if (!isHydrated(ctl)) return;
 
     bindNative(ctl);
@@ -113,7 +114,7 @@
     setOn(false);
   }
 
-  // ---- DOM 定位 ----
+  // ---- DOM lookup ----
 
   function findControl() {
     const codeBtn = document.querySelector('button[data-telemetry-action="code_view.blob.select_code"]');
@@ -131,7 +132,7 @@
       || null;
   }
 
-  // ---- 原生 tab 的点击：只做本地复原，不拦截 GitHub 自己的行为 ----
+  // ---- Native tab clicks: only restore local state, never block GitHub's own behaviour ----
 
   function bindNative(ctl) {
     for (const nb of [ctl.codeLi?.querySelector('button'), ctl.blameLi?.querySelector('button')]) {
@@ -148,7 +149,7 @@
     restoreNative();
   }
 
-  // ---- 预取 ----
+  // ---- Prefetch ----
 
   function prefetch() {
     rawGet(rawStartUrl()).catch(() => {});
@@ -163,8 +164,8 @@
           onload: r => (r.status >= 200 && r.status < 300)
             ? resolve({ text: r.responseText, finalUrl: r.finalUrl || url })
             : reject(new Error('HTTP ' + r.status)),
-          onerror: e => reject(new Error(e.error || '网络错误')),
-          ontimeout: () => reject(new Error('超时'))
+          onerror: e => reject(new Error(e.error || 'network error')),
+          ontimeout: () => reject(new Error('timeout'))
         });
       }).catch(e => { rawCache.delete(url); throw e; });
       rawCache.set(url, p);
@@ -172,7 +173,7 @@
     return rawCache.get(url);
   }
 
-  // ---- tab ----
+  // ---- Tab ----
 
   function makeTab() {
     const ctl = findControl();
@@ -200,7 +201,7 @@
     showPreview();
   }
 
-  // 让 DOM 与 state='preview' 一致；React 重渲染后也能立刻恢复
+  // Make the DOM match state='preview'; recovers right away after React re-renders.
   function syncPreview() {
     const sec = findSection();
     if (!sec) return;
@@ -234,7 +235,7 @@
 
     const ctl = findControl();
     if (ctl) {
-      // /blame/ 页上原生选中就是 Blame，其余（/blob/）是 Code
+      // On /blame/ the native selection is Blame; everywhere else it is Code.
       const onBlame = /\/blame\//.test(location.pathname);
       for (const li of [ctl.codeLi, ctl.blameLi]) {
         if (!li) continue;
@@ -250,11 +251,11 @@
     }
   }
 
-  // ---- 预览面板 ----
+  // ---- Preview panel ----
 
   function showPreview() {
     state = 'preview';
-    // 和原生 svg 的 Preview 一样：把 Code 视图加上的 ?short_path=… 去掉
+    // Like the native SVG preview: drop the ?short_path=… the Code view adds.
     const u = new URL(location.href);
     if (u.searchParams.has('short_path')) {
       u.searchParams.delete('short_path');
@@ -276,7 +277,7 @@
 
     const status = document.createElement('div');
     status.className = 'gh-preview-status';
-    status.textContent = '载入中…';
+    status.textContent = 'Loading…';
     status.style.cssText = 'position:absolute;inset:0;display:flex;align-items:center;justify-content:center;color:var(--fgColor-muted,#59636e);font:14px system-ui,sans-serif;pointer-events:none;';
 
     panel.append(frame, status);
@@ -293,14 +294,15 @@
       renderFrame(frame, text, finalUrl);
     }).catch(e => {
       frame.dataset.loading = '';
-      if (status) status.textContent = '加载失败：' + e.message;
+      if (status) status.textContent = 'Failed to load: ' + e.message;
     });
   }
 
   function renderFrame(frame, text, finalUrl) {
     const doc = new DOMParser().parseFromString(text, 'text/html');
 
-    // srcdoc 里的 inline script 会被 CSP 挡，先取出来，等 iframe load 后由父页面注入执行
+    // GitHub's CSP blocks inline scripts in srcdoc; strip them here and re-inject them
+    // from the parent after the iframe has loaded.
     const scripts = [...doc.querySelectorAll('script')].map(s => ({
       type: (s.getAttribute('type') || '').toLowerCase(),
       src: s.getAttribute('src'),
@@ -308,7 +310,7 @@
     }));
     doc.querySelectorAll('script').forEach(s => s.remove());
 
-    // 相对资源（图片/CSS）跟着带 token 的 raw 地址走
+    // Relative assets (images/CSS) resolve against the tokenised raw URL.
     const base = doc.createElement('base');
     base.href = finalUrl;
     if (doc.head) doc.head.insertBefore(base, doc.head.firstChild);
@@ -332,7 +334,7 @@
           } catch (e) { console.error('[gh-html-preview]', e); }
         }
       }
-      // 等脚本跑完、下一帧再显示，避免先白屏一下再出内容
+      // Wait one frame so the page has painted its scripts' output before revealing it.
       requestAnimationFrame(() => {
         frame.style.visibility = 'visible';
         frame.dataset.loaded = '1';
