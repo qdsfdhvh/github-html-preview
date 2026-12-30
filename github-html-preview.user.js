@@ -1,14 +1,17 @@
 // ==UserScript==
 // @name         GitHub HTML Preview
 // @namespace    https://github.com/qdsfdhvh/github-html-preview
-// @version      4.1.0
+// @version      4.2.0
 // @description  Adds a Preview tab to .html files on GitHub — the same preview GitHub gives SVG files. Works on private repos.
 // @author       qdsfdhvh
+// @copyright    2026, qdsfdhvh (https://github.com/qdsfdhvh)
 // @license      MIT
 // @homepageURL  https://github.com/qdsfdhvh/github-html-preview
 // @supportURL   https://github.com/qdsfdhvh/github-html-preview/issues
 // @updateURL    https://raw.githubusercontent.com/qdsfdhvh/github-html-preview/main/github-html-preview.user.js
 // @downloadURL  https://raw.githubusercontent.com/qdsfdhvh/github-html-preview/main/github-html-preview.user.js
+// @icon         https://raw.githubusercontent.com/qdsfdhvh/github-html-preview/main/docs/icon64.png
+// @icon64       https://raw.githubusercontent.com/qdsfdhvh/github-html-preview/main/docs/icon128.png
 // @match        https://github.com/*
 // @grant        GM_xmlhttpRequest
 // @connect      github.com
