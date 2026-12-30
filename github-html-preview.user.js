@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         GitHub HTML 原地渲染（支持私有仓库）
 // @namespace    alma.local
-// @version      3.2.0
-// @description  在 GitHub .html 文件页的 Code / Blame 旁加 Preview tab，点了立即把文件当网页渲染。私有仓库可用（带登录态拉取 + 预取）。
+// @version      4.0.0
+// @description  把 GitHub 原生给 SVG 的 Preview 扩展到 .html 文件：Preview | Code | Blame（默认 Code）。私有仓库可用。
 // @author       qdsfdhvh
 // @license      MIT
 // @homepageURL  https://github.com/qdsfdhvh/github-html-preview
@@ -14,23 +14,42 @@
 // @connect      github.com
 // @connect      raw.githubusercontent.com
 // @noframes
-// @run-at       document-idle
+// @run-at       document-start
 // ==/UserScript==
 
 (function () {
   'use strict';
 
   const HTML_RE = /\.x?html?$/i;
+  const CSS_ON = 'gh-html-preview-on';
+  const STYLE_ID = 'gh-html-preview-style';
   const rawCache = new Map();   // url -> Promise<{text, finalUrl}>
   let state = 'native';         // 'native' | 'preview'
   let lastPath = '';
   let tabEl = null;             // 我们插入的 <li>，复用同一个节点
   let panelEl = null;           // 预览面板，复用同一个节点
+  let booted = false;
 
-  // 同步响应 DOM 变化：React 重渲染把 tab/panel 删掉后，在同一个微任务里补回，中间不会有一帧空白。
-  new MutationObserver(refresh).observe(document.documentElement, { childList: true, subtree: true });
-  // 只管路径变化（pushState 不产生 mutation）
-  setInterval(refresh, 400);
+  boot();
+
+  function boot() {
+    const early = () => {
+      injectStyle();
+      start();
+    };
+    if (document.documentElement) early();
+    else document.addEventListener('DOMContentLoaded', early, { once: true });
+  }
+
+  function start() {
+    if (booted) return;
+    booted = true;
+    // 同步响应 DOM 变化：React 重渲染把 tab/panel 删掉后，在同一个微任务里补回，中间不会有一帧空白。
+    new MutationObserver(refresh).observe(document.documentElement, { childList: true, subtree: true });
+    // 只管路径变化（pushState 不产生 mutation）
+    setInterval(refresh, 400);
+    refresh();
+  }
 
   function isHtmlFile() {
     return /\/(blob|blame)\//.test(location.pathname) && HTML_RE.test(location.pathname);
@@ -38,6 +57,22 @@
 
   function rawStartUrl() {
     return location.origin + location.pathname.replace(/\/(blob|blame)\//, '/raw/');
+  }
+
+  // 控制「隐藏代码区、显示预览」的开关。挂在 <html> 上，React 不碰这个元素。
+  function setOn(on) {
+    const root = document.documentElement;
+    if (root) root.classList.toggle(CSS_ON, !!on);
+  }
+
+  function injectStyle() {
+    if (document.getElementById(STYLE_ID)) return;
+    const st = document.createElement('style');
+    st.id = STYLE_ID;
+    st.textContent =
+      'html.' + CSS_ON + ' section[class*="blobContentSection"] > :not(#gh-html-preview-panel){display:none !important;}' +
+      '#gh-html-preview-panel[hidden]{display:none !important;}';
+    (document.head || document.documentElement).appendChild(st);
   }
 
   function refresh() {
@@ -60,7 +95,7 @@
 
     bindNative(ctl);
     if (!tabEl) tabEl = makeTab();
-    if (!tabEl.isConnected) ctl.ul.appendChild(tabEl);
+    if (tabEl && !tabEl.isConnected) ctl.ul.insertBefore(tabEl, ctl.codeLi);
 
     if (state === 'preview') syncPreview();
   }
@@ -75,8 +110,7 @@
   function teardown() {
     if (tabEl) { tabEl.remove(); tabEl = null; }
     if (panelEl) { panelEl.remove(); panelEl = null; }
-    const sec = findSection();
-    if (sec) sec.style.display = '';
+    setOn(false);
   }
 
   // ---- DOM 定位 ----
@@ -142,7 +176,7 @@
 
   function makeTab() {
     const ctl = findControl();
-    const ref = (ctl && (ctl.blameLi || ctl.codeLi)) || null;
+    const ref = (ctl && ctl.codeLi) || null;
     if (!ref) return null;
     const li = ref.cloneNode(true);
     li.id = 'gh-preview-tab';
@@ -150,7 +184,7 @@
 
     const btn = li.querySelector('button');
     if (btn) {
-      btn.removeAttribute('data-telemetry-action');
+      btn.setAttribute('data-telemetry-action', 'code_view.blob.select_preview');
       btn.setAttribute('aria-pressed', 'false');
       btn.addEventListener('click', onPreviewClick, true);
     }
@@ -162,18 +196,19 @@
   function onPreviewClick(e) {
     e.preventDefault();
     e.stopPropagation();
-    if (state === 'preview') hidePreview(); else showPreview();
+    if (state === 'preview') return;
+    showPreview();
   }
 
   // 让 DOM 与 state='preview' 一致；React 重渲染后也能立刻恢复
   function syncPreview() {
     const sec = findSection();
     if (!sec) return;
-    if (sec.style.display !== 'none') sec.style.display = 'none';
+    setOn(true);
 
-    if (!panelEl) panelEl = createPanel(sec);
-    if (!panelEl.isConnected) sec.parentElement.insertBefore(panelEl, sec.nextSibling);
-    if (panelEl.style.display !== 'block') panelEl.style.display = 'block';
+    if (!panelEl) panelEl = createPanel();
+    if (!panelEl.isConnected) sec.appendChild(panelEl);
+    panelEl.hidden = false;
 
     const ctl = findControl();
     if (ctl) setPreviewDom(ctl);
@@ -194,9 +229,8 @@
   }
 
   function restoreNative() {
-    if (panelEl) panelEl.style.display = 'none';
-    const sec = findSection();
-    if (sec) sec.style.display = '';
+    setOn(false);
+    if (panelEl) panelEl.hidden = true;
 
     const ctl = findControl();
     if (ctl) {
@@ -220,31 +254,30 @@
 
   function showPreview() {
     state = 'preview';
+    // 和原生 svg 的 Preview 一样：把 Code 视图加上的 ?short_path=… 去掉
+    const u = new URL(location.href);
+    if (u.searchParams.has('short_path')) {
+      u.searchParams.delete('short_path');
+      history.replaceState(history.state, '', u.pathname + (u.search || '') + u.hash);
+    }
     syncPreview();
   }
 
-  function hidePreview() {
-    state = 'native';
-    restoreNative();
-  }
-
-  function createPanel(section) {
+  function createPanel() {
     const panel = document.createElement('div');
     panel.id = 'gh-html-preview-panel';
-    // 代码区 section 自带 margin-top（给 tab 栏让位），panel 也要同样让开
-    const mt = getComputedStyle(section).marginTop;
-    panel.style.cssText = 'display:block;position:relative;padding:0 0 32px;margin-top:' +
-      (mt && mt !== 'auto' ? mt : '0px') + ';';
+    panel.style.cssText = 'display:block;position:relative;';
 
     const frame = document.createElement('iframe');
     frame.id = 'gh-html-preview-frame';
     frame.setAttribute('sandbox', 'allow-scripts allow-forms allow-popups allow-modals allow-same-origin');
-    frame.style.cssText = 'width:100%;height:82vh;border:1px solid var(--borderColor-default,#d1d9e0);border-radius:8px;background:#fff;display:block;visibility:hidden';
+    frame.setAttribute('title', 'File display');
+    frame.style.cssText = 'width:100%;height:82vh;border:0;display:block;background:#fff;visibility:hidden';
 
     const status = document.createElement('div');
     status.className = 'gh-preview-status';
     status.textContent = '载入中…';
-    status.style.cssText = 'position:absolute;inset:0 0 32px 0;display:flex;align-items:center;justify-content:center;color:var(--fgColor-muted,#59636e);font:14px system-ui,sans-serif;pointer-events:none;';
+    status.style.cssText = 'position:absolute;inset:0;display:flex;align-items:center;justify-content:center;color:var(--fgColor-muted,#59636e);font:14px system-ui,sans-serif;pointer-events:none;';
 
     panel.append(frame, status);
     return panel;
